@@ -59,6 +59,14 @@ class EmporiaAuth:
             raise AuthError("no id token available; call async_get_access_token first")
         return {"authtoken": self._id_token}
 
+    def invalidate(self) -> None:
+        """Mark the cached tokens as expired so the next call fetches new ones.
+
+        Expiry is tracked on the local clock, so the API can reject a token this
+        class still considers valid. The client calls this when that happens.
+        """
+        self._expires_at = 0.0
+
     async def async_login(self) -> None:
         if not self._username or not self._password:
             raise AuthError("username and password are required for login")

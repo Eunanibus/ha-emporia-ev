@@ -160,6 +160,30 @@ async def test_get_access_token_refreshes_when_expired() -> None:
 
 
 @pytest.mark.asyncio
+async def test_invalidate_forces_refresh_of_unexpired_token() -> None:
+    """After invalidate(), a token still valid by the local clock is replaced."""
+    body = {
+        "AuthenticationResult": {
+            "IdToken": "REFRESHED_ID",
+            "AccessToken": "REFRESHED_ACCESS",
+            "ExpiresIn": 3600,
+            "TokenType": "Bearer",
+        }
+    }
+    async with _session() as session:
+        auth = EmporiaAuth(session, refresh_token="RT")
+        auth._id_token = "REJECTED_ID"
+        auth._access_token = "REJECTED_ACCESS"
+        auth._expires_at = time.time() + 3600
+        auth.invalidate()
+        with aioresponses() as mocked:
+            mocked.post(COGNITO_URL, status=200, payload=body)
+            token = await auth.async_get_access_token()
+        assert token == "REFRESHED_ACCESS"
+        assert auth.auth_headers() == {"authtoken": "REFRESHED_ID"}
+
+
+@pytest.mark.asyncio
 async def test_refresh_non_json_body_raises_connection_error() -> None:
     """An HTML error page from a proxy must surface as EmporiaConnectionError."""
 

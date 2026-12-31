@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Iterator
+import logging
 from typing import Any
 
 import aiohttp
@@ -26,15 +27,26 @@ from .auth import EmporiaAuth
 from .errors import AuthError, EmporiaConnectionError, EmporiaError, RateLimitError
 from .models import Charger, ChargerStatus, Vehicle
 
+_LOGGER = logging.getLogger(__name__)
+
 BASE_URL = "https://api.emporiaenergy.com"
 
 # Bounded retry for TRANSIENT connection blips (flaky DNS/IPv6 to the Emporia
 # cloud). A momentary connect failure is retried a couple of times with short
 # backoff so it never surfaces as a hard error — e.g. so the first poll after
-# setup doesn't trip HA's "Failed setup, will retry" banner. Auth (401) and
-# rate-limit (429) errors are NOT retried here; they surface immediately.
+# setup doesn't trip HA's "Failed setup, will retry" banner. A 401 is retried
+# once on fresh tokens, with no backoff. Rate-limit (429) errors are NOT retried
+# here; they surface immediately.
 _MAX_REQUEST_ATTEMPTS = 3
 _RETRY_BACKOFF_SECONDS = 1.0
+
+
+class _TokenRejectedError(AuthError):
+    """The API answered 401 to a token the client had just obtained or cached.
+
+    Distinguishes a rejected token, which fresh tokens can cure, from an
+    ``AuthError`` raised while obtaining tokens, which they cannot.
+    """
 
 
 def _parse_retry_after(headers: Any) -> float | None:
@@ -263,23 +275,44 @@ class EmporiaClient:
         *,
         json: dict[str, Any] | None = None,
     ) -> dict[str, Any]:
-        """Authenticated request with bounded retry on transient connection blips.
+        """Authenticated request that recovers from a rejected token and connection blips.
 
-        Retries only ``EmporiaConnectionError`` (flaky DNS/IPv6 to the cloud) up
+        A 401 means the API rejected a token the local clock still trusted. The
+        cached tokens are dropped and the request is repeated once on fresh
+        ones, so only a 401 that survives re-authentication reaches the caller
+        as ``AuthError``. Left to propagate, a single 401 makes the coordinator
+        start a reauth flow and stop polling until the user responds (GitHub
+        issue #5). An ``AuthError`` raised while obtaining tokens is not
+        retried: the stored credentials were refused, and sending them again
+        changes nothing.
+
+        ``EmporiaConnectionError`` (flaky DNS/IPv6 to the cloud) is retried up
         to ``_MAX_REQUEST_ATTEMPTS`` with linear backoff, so a momentary connect
         failure never surfaces as a hard error (e.g. so the first poll after
         setup doesn't trip HA's "Failed setup, will retry" banner or leave an
-        ``unavailable`` entry in the log). ``AuthError`` and ``RateLimitError``
-        propagate immediately without retry.
+        ``unavailable`` entry in the log). ``RateLimitError`` propagates
+        immediately without retry.
         """
-        for attempt in range(_MAX_REQUEST_ATTEMPTS):
+        reauthenticated = False
+        failed_attempts = 0
+        while True:
             try:
                 return await self._request_once(method, path, json=json)
-            except EmporiaConnectionError:
-                if attempt == _MAX_REQUEST_ATTEMPTS - 1:
+            except _TokenRejectedError:
+                if reauthenticated:
                     raise
-                await asyncio.sleep(_RETRY_BACKOFF_SECONDS * (attempt + 1))
-        raise EmporiaConnectionError(f"{method} {path} exhausted retries")
+                reauthenticated = True
+                _LOGGER.debug(
+                    "Emporia API returned 401 for %s %s; fetching new tokens and retrying once",
+                    method,
+                    path.partition("?")[0],
+                )
+                self._auth.invalidate()
+            except EmporiaConnectionError:
+                failed_attempts += 1
+                if failed_attempts == _MAX_REQUEST_ATTEMPTS:
+                    raise
+                await asyncio.sleep(_RETRY_BACKOFF_SECONDS * failed_attempts)
 
     async def _request_once(
         self,
@@ -291,7 +324,7 @@ class EmporiaClient:
         """Execute one authenticated request and return the parsed JSON body.
 
         Error mapping:
-        - HTTP 401 → AuthError
+        - HTTP 401 → _TokenRejectedError (an AuthError)
         - HTTP 429 → RateLimitError (retry_after from Retry-After header)
         - Other bad status → EmporiaConnectionError (via raise_for_status)
         - ClientResponseError / ClientConnectionError → EmporiaConnectionError
@@ -304,7 +337,7 @@ class EmporiaClient:
         try:
             async with self._session.request(method, url, headers=headers, json=json) as resp:
                 if resp.status == 401:
-                    raise AuthError("Emporia API returned 401 Unauthorized")
+                    raise _TokenRejectedError("Emporia API returned 401 Unauthorized")
                 if resp.status == 429:
                     raise RateLimitError(
                         "Emporia API returned 429 Too Many Requests",

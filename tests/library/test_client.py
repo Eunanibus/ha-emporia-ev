@@ -23,7 +23,9 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import json
+import logging
 from pathlib import Path
+import time
 from unittest.mock import AsyncMock, MagicMock
 
 import aiohttp
@@ -31,6 +33,7 @@ from aiohttp import web
 from aioresponses import aioresponses
 import pytest
 
+from custom_components.emporia_ev.client.auth import COGNITO_URL, EmporiaAuth
 from custom_components.emporia_ev.client.client import BASE_URL, EmporiaClient
 from custom_components.emporia_ev.client.errors import (
     AuthError,
@@ -77,6 +80,8 @@ def _stub_auth() -> AsyncMock:
     auth.async_get_access_token.return_value = "ACCESS"
     # auth_headers is sync — replace with a plain MagicMock so it returns a dict
     auth.auth_headers = MagicMock(return_value={"authtoken": "ID"})
+    # invalidate is sync too; as an AsyncMock it would return an unawaited coroutine
+    auth.invalidate = MagicMock(return_value=None)
     return auth
 
 
@@ -323,14 +328,84 @@ async def test_set_charger_succeeds_with_204_no_content() -> None:
 
 
 @pytest.mark.asyncio
-async def test_401_maps_to_autherror() -> None:
-    """HTTP 401 is mapped to AuthError."""
+async def test_401_on_unexpired_token_refreshes_and_retries(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """A 401 for a token the local clock still trusts is recovered, not surfaced.
+
+    Regression for GitHub issue #5. The token's expiry is tracked on the local
+    clock, so the API can reject a token the client still considers valid.
+    Surfaced as AuthError, one such 401 starts a reauth flow and stops polling
+    until the user re-enters a password that never stopped working, so the
+    client fetches fresh tokens and repeats the request first.
+
+    Runs against the real EmporiaAuth so the refresh round trip and the token
+    sent on the retry are both exercised.
+    """
+    caplog.set_level(logging.DEBUG, logger="custom_components.emporia_ev.client.client")
+    payload = _load("device_status.json")
+    sent_tokens: list[str] = []
+
+    def _record_token(url: object, **kwargs: object) -> None:
+        sent_tokens.append(kwargs["headers"]["authtoken"])  # type: ignore[index]
+
     async with _session() as session:
-        client = EmporiaClient(session, _stub_auth())
+        auth = EmporiaAuth(session, refresh_token="RT")
+        auth._id_token = "REJECTED_ID"
+        auth._access_token = "REJECTED_ACCESS"
+        auth._expires_at = time.time() + 3600
+        client = EmporiaClient(session, auth)
         with aioresponses() as mocked:
-            mocked.get(f"{BASE_URL}/customers/devices/status", status=401)
+            mocked.get(f"{BASE_URL}/customers/devices/status", status=401, callback=_record_token)
+            mocked.post(
+                COGNITO_URL,
+                status=200,
+                payload={
+                    "AuthenticationResult": {
+                        "IdToken": "FRESH_ID",
+                        "AccessToken": "FRESH_ACCESS",
+                        "ExpiresIn": 3600,
+                        "TokenType": "Bearer",
+                    }
+                },
+            )
+            mocked.get(
+                f"{BASE_URL}/customers/devices/status",
+                status=200,
+                payload=payload,
+                headers=_content_length_header(payload),
+                callback=_record_token,
+            )
+            status = await client.async_get_charger_status()
+
+    assert _DEVICE_GID in status
+    assert sent_tokens == ["REJECTED_ID", "FRESH_ID"]
+    assert "401" in caplog.text, "the recovery must be visible in the debug log"
+
+
+@pytest.mark.asyncio
+async def test_401_after_reauthentication_maps_to_autherror() -> None:
+    """A 401 that survives fresh tokens is an AuthError, after exactly one retry."""
+    requests: list[object] = []
+
+    def _record_request(url: object, **kwargs: object) -> None:
+        requests.append(url)
+
+    async with _session() as session:
+        auth = _stub_auth()
+        client = EmporiaClient(session, auth)
+        with aioresponses() as mocked:
+            for _ in range(3):
+                mocked.get(
+                    f"{BASE_URL}/customers/devices/status",
+                    status=401,
+                    callback=_record_request,
+                )
             with pytest.raises(AuthError):
                 await client.async_get_charger_status()
+
+    assert len(requests) == 2, "one request, one retry on fresh tokens, then give up"
+    auth.invalidate.assert_called_once_with()
 
 
 @pytest.mark.asyncio
@@ -577,14 +652,21 @@ async def test_request_exhausts_retries_raises_connection_error(monkeypatch) -> 
 
 
 @pytest.mark.asyncio
-async def test_request_does_not_retry_auth_error(monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    """A 401 surfaces immediately as AuthError — it is NOT retried."""
+async def test_request_does_not_retry_failed_authentication(monkeypatch) -> None:  # type: ignore[no-untyped-def]
+    """An AuthError from obtaining tokens surfaces immediately; it is NOT retried.
+
+    Only a 401 from the API earns a retry. When the refresh and the login
+    themselves are refused, repeating them would send the same rejected
+    credentials to Cognito a second time for nothing.
+    """
     sleep_mock = AsyncMock(return_value=None)
     monkeypatch.setattr("custom_components.emporia_ev.client.client.asyncio.sleep", sleep_mock)
     async with _session() as session:
-        client = EmporiaClient(session, _stub_auth())
-        with aioresponses() as mocked:
-            mocked.get(f"{BASE_URL}/customers/devices/status", status=401)
-            with pytest.raises(AuthError):
-                await client.async_get_charger_status()
+        auth = _stub_auth()
+        auth.async_get_access_token.side_effect = AuthError("login failed")
+        client = EmporiaClient(session, auth)
+        with pytest.raises(AuthError):
+            await client.async_get_charger_status()
+    assert auth.async_get_access_token.await_count == 1
+    auth.invalidate.assert_not_called()
     sleep_mock.assert_not_called()  # no retry backoff happened
