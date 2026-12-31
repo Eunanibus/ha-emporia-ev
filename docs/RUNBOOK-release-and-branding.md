@@ -12,11 +12,7 @@ Replace `emporia_ev` / `Emporia EV Charger` / `Eunanibus` with your own values.
 ### The one-paragraph summary
 
 Ship your icons in `custom_components/<domain>/brand/`. That makes them appear
-on **Settings → Devices & Services** and the device page on HA 2026.3+. It does
-**not** make them appear in the **HACS store / downloads list**, which still
-resolves icons via the `brands.home-assistant.io` CDN, and the CDN no longer
-accepts new custom integrations. There is currently no way for a custom
-integration to get an icon in the HACS store view. Budget zero effort for it.
+on **Settings → Devices & Services** and the device page on HA 2026.3+.
 
 ### What changed, and when
 
@@ -123,63 +119,11 @@ PY
 
 Any `PADDED` line means trim it. Two matching hashes mean delete the redundant file.
 
-### Where the icon will and won't show
+### Where the icon shows
 
-| Surface                         | Works?  | Why                                                                        |
-| ------------------------------- | ------- | -------------------------------------------------------------------------- |
-| Settings → Devices & Services   | **Yes** | Core's `brandsUrl()` → `/api/brands/integration/<domain>/icon.png?token=…` |
-| Device page                     | **Yes** | same                                                                       |
-| **HACS store / downloads list** | **No**  | HACS supplies a CDN URL over the WebSocket; CDN has no entry for you       |
-
-Evidence for the HACS row, from a real 2026.8.1 capture (worth knowing so you
-don't re-debug it):
-
-- Core's `app.js` `brandsUrl` emits **only** local paths:
-
-  ```js
-  MR: (e, t) => {
-    if (!o) return "";
-    t = t ?? location.origin;
-    const a = `/api/brands/integration/${e.domain}/${e.darkOptimized ? "dark_" : ""}${e.type}.png`,
-      r = new URL(a, t);
-    return (r.searchParams.set("token", o), r.toString());
-  };
-  ```
-
-  (`o` is a WS-fetched access token; the sole `brands.home-assistant.io`
-  reference in 559 KB is inside a URL _validator_, not a builder.)
-
-- HACS's own bundle contains the string `brands` **zero** times; the CDN URL
-  arrives as WebSocket data and is rendered via Lit's generic attribute setter.
-- On the HACS dashboard, **28 of 31** brand requests returned the identical
-  3039-byte "icon not available" placeholder for every custom integration not
-  already in the CDN. This is the normal appearance now, not a defect in your repo.
-
-Diagnostic shortcut: is a CDN entry present at all?
-
-```bash
-# strict URL: 404 = not in the brands CDN
-curl -o /dev/null -w '%{http_code} %{size_download}\n' \
-  https://brands.home-assistant.io/<domain>/icon.png
-# /_/ URL: always 200, serves a placeholder when missing. Do not trust it
-curl -o /dev/null -w '%{http_code} %{size_download}\n' \
-  https://brands.home-assistant.io/_/<domain>/icon.png
-```
-
-A ~3039-byte response from the `/_/` form is the placeholder, not your icon.
-
-### Upstream tracking (don't open a duplicate)
-
-Open issues on `hacs/integration`, all unresolved as of 2026-08-14:
-
-- **#5402** HA 2026.3 local branding works, but HACS still shows "Icon not available" (2026-07-20). Closest match.
-- **#5223** HACS downloads panel shows "icon not available" for integrations shipping inline brand icons (2026-04-15)
-- **#5179** HACS should use the Brands Proxy API for installed custom integrations (2026-03-20)
-- **#5171** HACS dashboard doesn't show local brand icons (2026-03-17)
-
-`hacs/frontend` #936 requested this and was closed as completed 2026-04-15, but
-the symptom persists (the backend half appears to be the gap).
-Add a 👍 to issue `#5402` rather than filing a fifth report.
+**Settings → Devices & Services** and the device page both load it from Home
+Assistant's local brands API,
+`/api/brands/integration/<domain>/icon.png?token=…`.
 
 ## Part 2: Release mechanism
 
@@ -307,4 +251,3 @@ env file that must be gitignored.
 - [ ] Green ruff / mypy / pytest / hassfest / HACS
 - [ ] Release cut via workflow; tag verified to contain `brand/`
 - [ ] **Do not** open a `home-assistant/brands` PR
-- [ ] Expect no icon in the HACS store list; 👍 `hacs/integration` #5402 instead
