@@ -2,7 +2,7 @@
 
 [![Buy me a coffee](https://img.shields.io/badge/Buy%20me%20a%20coffee-%245-FFDD00?style=flat-square&logo=buymeacoffee&logoColor=black)](https://buymeacoffee.com/eunanibus)
 
-A custom HACS integration that brings your Emporia Level 2 EV charger into
+A custom integration that brings your Emporia Level 2 EV charger into
 Home Assistant: start and stop charging, set the charge rate, monitor power
 draw and status, and wire everything into your automations.
 
@@ -15,7 +15,7 @@ draw and status, and wire everything into your automations.
 ## Contents
 
 - [Requirements](#requirements)
-- [Installation (HACS)](#-installation-hacs)
+- [Installation](#-installation)
 - [Features](#features)
 - [Configuration](#configuration)
 - [Entities](#entities)
@@ -30,21 +30,36 @@ draw and status, and wire everything into your automations.
 ## Requirements
 
 - Home Assistant 2024.8 or later
-- [HACS](https://hacs.xyz) installed
 - An Emporia Energy account with at least one EV charger linked
 
-## 📦 Installation (HACS)
+<!-- ha-marketplace:exclude-start -->
 
-[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=Eunanibus&repository=ha-emporia-ev&category=integration)
+## 📦 Installation
 
-1. Install [HACS](https://hacs.xyz/) if you don't have it already.
-2. Click the button above to open this repository in HACS, or add it
-   manually: **HACS → ⋮ → Custom repositories**, paste
-   `https://github.com/Eunanibus/ha-emporia-ev`, category **Integration**, **Add**.
-3. Search for **Emporia EV Charger** and click **Download**.
-4. **Restart Home Assistant.**
-5. Add the integration via **Settings → Devices & Services → Add Integration**
-   (see Configuration below).
+[![Open your Home Assistant instance and open a repository in the Marketplace.](https://my.home-assistant.io/badges/marketplace_repository.svg)](https://my.home-assistant.io/redirect/marketplace_repository/?owner=Eunanibus&repository=ha-emporia-ev&category=integration)
+
+The [Marketplace](https://www.home-assistant.io/integrations/marketplace/) is built into Home Assistant 2026.11 and later, so there is nothing to install first.
+
+1. Click the button above, or open **Settings → Marketplace** and search for
+   **Emporia EV Charger**.
+2. Select **Install**, check the version shown, then select **Install** again.
+3. The setup opens when the install finishes. Continue with
+   [Configuration](#configuration).
+
+### Home Assistant 2026.10 or older
+
+These versions have no Marketplace, so the integration installs through
+[HACS](https://hacs.xyz/) instead.
+
+1. Open
+   [this repository in HACS](https://my.home-assistant.io/redirect/hacs_repository/?owner=Eunanibus&repository=ha-emporia-ev&category=integration),
+   or search HACS for **Emporia EV Charger**.
+2. Click **Download**.
+3. **Restart Home Assistant.**
+4. Add the integration via **Settings → Devices & Services → Add Integration**
+   (see [Configuration](#configuration)).
+
+<!-- ha-marketplace:exclude-end -->
 
 ## Features
 
@@ -60,7 +75,8 @@ draw and status, and wire everything into your automations.
 
 ## Configuration
 
-After restarting, go to **Settings → Devices & Services → Add Integration**
+The Marketplace opens the setup as soon as the install finishes.
+To start it yourself, go to **Settings → Devices & Services → Add Integration**
 and search for **Emporia EV Charger**.
 
 You are asked how you sign in to Emporia. Pick the same method you use in the
@@ -196,7 +212,7 @@ cumulative source.
 
 The
 [Lovelace EV Charger card](https://github.com/tmjo/charger-card)
-(available in HACS) provides a purpose-built UI for EV chargers. Map its slots
+(available in the Marketplace) provides a purpose-built UI for EV chargers. Map its slots
 to the real entity IDs:
 
 ```yaml
