@@ -136,6 +136,8 @@ custom_components/<domain>/          # the integration (HACS ships this dir)
 ├── icons.json, strings.json, translations/
 └── client/                          # bundled API client, if vendoring
 hacs.json                            # HACS metadata
+CHANGELOG.md                         # release notes, published by release.yml
+scripts/release_notes.py             # builds one version's notes from it
 pyproject.toml                       # dev tooling only, NOT runtime deps
 .github/workflows/{ci,validate,release}.yml
 tests/
@@ -173,16 +175,22 @@ so a repo that was green can go red without any commit.
 **`release.yml`**: `workflow_dispatch` only, input `version` as `X.Y.Z` (no
 leading `v`). Requires `permissions: contents: write`. Three jobs:
 
-1. `gate`: validates the version format with `grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'`, then ruff + mypy + pytest.
+1. `gate`: validates the version format with `grep -qE '^[0-9]+\.[0-9]+\.[0-9]+$'`, checks that `CHANGELOG.md` has notes for the version, then ruff + mypy + pytest.
 2. `validate`: hassfest + HACS.
 3. `release`: `needs: [gate, validate]`, so it only runs if **both** pass. It:
    - fails if the tag already exists (`git rev-parse "v$VERSION"`),
+   - builds the release notes from the version's section of `CHANGELOG.md` with `scripts/release_notes.py`,
    - rewrites `manifest.json`'s `version` in place with a small Python step,
    - commits as `github-actions[bot]` with `chore: release vX.Y.Z` and pushes to `main`,
-   - `gh release create "vX.Y.Z" --target "$(git rev-parse HEAD)" --title "vX.Y.Z" --generate-notes`.
+   - `gh release create "vX.Y.Z" --target "$(git rev-parse HEAD)" --title "vX.Y.Z" --notes-file <notes>`.
 
 Key design points to copy:
 
+- **Release notes come from `CHANGELOG.md`, not from GitHub.** Home Assistant
+  shows the body of the GitHub release when it offers an update, so that body
+  is what users read before upgrading. GitHub's generated notes list merged
+  pull requests, and are only a link when changes are pushed straight to
+  `main`. See [Release notes](#release-notes).
 - **`manifest.json` is the single source of version truth**, bumped by CI, not
   by hand. (`pyproject.toml`'s `version` is unrelated packaging metadata and
   drifts (ours still says `0.1.0`). Harmless, but don't be confused by it.)
@@ -202,13 +210,51 @@ Key design points to copy:
   not confirmed while writing this. The ordering advice holds either way; if you
   need the precise behaviour, read the HACS docs rather than trusting this line.)
 
+### Release notes
+
+Each change that users will notice gets a line in `CHANGELOG.md`, in the commit
+that makes the change, under the heading of the version it will ship in.
+Add that heading at the top of the versions if it is not there yet.
+
+````markdown
+## 0.2.0
+
+### ⭐ Features
+
+- **Charging can follow a schedule.** One line on what it does for the user.
+
+### 🐛 Bug fixes
+
+- **The charge-rate slider jumped back after a change.** What the user saw, then what happens now. ([#12](https://github.com/<owner>/<repo>/issues/12))
+````
+
+- A version has a `### ⭐ Features` list, a `### 🐛 Bug fixes` list, or both.
+  Leave out a list that would be empty.
+- Those two headings are the only ones published. Any other heading, or text
+  that is not a list item, fails the check.
+- Write for someone who uses the integration, not for someone reading the code.
+  Link issues in full, because `#12` is only a link on GitHub.
+- The release body is those lists, features first, followed by a
+  **Full Changelog** link comparing the previous tag with the new one.
+
+`tests/scripts/test_release_notes.py` runs the same check on every version in
+`CHANGELOG.md` in CI, so a malformed entry fails on push.
+Preview the notes for a version with:
+
+```bash
+python scripts/release_notes.py 0.2.0 --repo <owner>/<repo> --previous-tag v0.1.9
+```
+
 ### Cutting a release
 
 1. Merge everything to `main`; confirm CI is green.
-2. Actions → **Release** → _Run workflow_ → enter `0.2.0`.
-3. Confirm the bot's `chore: release v0.2.0` commit and the `v0.2.0` release.
-4. `git pull` locally (CI pushed a commit to `main`).
-5. Verify the tag contains `brand/` (command above).
+2. Check that `CHANGELOG.md` has a `## 0.2.0` section. The workflow stops at
+   the gate without one.
+3. Actions → **Release** → _Run workflow_ → enter `0.2.0`.
+4. Confirm the bot's `chore: release v0.2.0` commit and the `v0.2.0` release,
+   and read the release notes on the release page.
+5. `git pull` locally (CI pushed a commit to `main`).
+6. Verify the tag contains `brand/` (command above).
 
 ### Local dev loop
 
@@ -248,6 +294,7 @@ env file that must be gitignored.
 - [ ] `brand/` with trimmed `icon.png` (256²) and `icon@2x.png` (512²); logos only if non-square; `dark_*` only if genuinely different
 - [ ] Asset check script reports no `PADDED` lines and no duplicate hashes
 - [ ] `ci.yml`, `validate.yml` (with cron), `release.yml` (gated, `workflow_dispatch`)
+- [ ] `CHANGELOG.md` with a Features or Bug fixes list for the version being released
 - [ ] Green ruff / mypy / pytest / hassfest / HACS
 - [ ] Release cut via workflow; tag verified to contain `brand/`
 - [ ] **Do not** open a `home-assistant/brands` PR
